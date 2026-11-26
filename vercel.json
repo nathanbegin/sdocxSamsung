@@ -1,0 +1,8 @@
+{
+  "framework": null,
+  "buildCommand": "bash scripts/vercel-build.sh",
+  "outputDirectory": "public",
+  "functions": {
+    "api/convert.js": { "maxDuration": 300, "includeFiles": "bin/**" }
+  }
+}

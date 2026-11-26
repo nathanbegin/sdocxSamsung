@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="fr"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Samsung Notes — PDF vectoriel</title>
+<style>
+:root{--bg:#181a1f;--card:#212429;--line:#46505a;--fg:#e8eaed;--weak:#9aa0a6;--acc:#569cff;--ok:#62c882;--warn:#f0b446;--err:#f06464}
+@media(prefers-color-scheme:light){:root{--bg:#f4f5f7;--card:#fff;--line:#c9ced6;--fg:#1c1e21;--weak:#6b7280;--acc:#1d5fd6;--ok:#1a8a47;--warn:#b7791f;--err:#c53030}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px system-ui,sans-serif}
+header{padding:14px 20px;border-bottom:1px solid var(--line)}h1{font-size:1.2rem;margin:0;color:var(--acc)}
+.cols{display:grid;grid-template-columns:minmax(280px,380px) 1fr;min-height:calc(100vh - 120px)}
+@media(max-width:700px){.cols{grid-template-columns:1fr}}
+section{padding:16px 20px}section+section{border-left:1px solid var(--line)}
+h2{font-size:.72rem;letter-spacing:.08em;color:var(--weak);margin:0 0 10px}
+#drop{border:2px dashed var(--line);border-radius:10px;padding:22px 12px;text-align:center;cursor:pointer}
+#drop.over{border-color:var(--acc)}
+.item{background:var(--card);border-radius:8px;padding:8px 10px;margin-top:8px;cursor:pointer;display:flex;gap:8px;align-items:center;border:1px solid transparent}
+.item.sel{border-color:var(--acc)}.item .n{flex:1;min-width:0;overflow-wrap:anywhere}.item small{color:var(--weak);display:block}
+.card{background:var(--card);border-radius:10px;padding:12px 14px;margin-bottom:12px}
+.ok{color:var(--ok)}.warn{color:var(--warn)}.err{color:var(--err)}.weak{color:var(--weak)}
+button,select,input[type=number]{font:inherit;color:var(--fg);background:var(--card);border:1px solid var(--line);border-radius:8px;padding:6px 10px}
+button.primary{background:#2864c8;border-color:#2864c8;color:#fff;font-weight:600;padding:9px 18px}
+button:disabled{opacity:.5}a.btn{display:inline-block;background:var(--acc);color:#fff;border-radius:8px;padding:7px 14px;text-decoration:none;margin-right:8px}
+.opts{display:grid;gap:8px;margin-top:16px}.opts label{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.layer{display:flex;gap:6px;align-items:center;margin:4px 0}
+.line{display:flex;gap:8px;margin:3px 0}
+</style></head><body>
+<header><h1>Samsung Notes — PDF vectoriel</h1></header>
+<div class="cols">
+<section>
+  <h2>ENTRÉE</h2>
+  <div id="drop">Dépose des fichiers <b>.sdocx</b> ici<br><small class="weak">ou clique pour choisir</small>
+    <input id="file" type="file" accept=".sdocx" multiple hidden></div>
+  <div id="list"></div>
+  <div id="layersBox" hidden><h2 style="margin-top:16px">CALQUES</h2><div id="layers"></div></div>
+  <div class="opts">
+    <label>Découpage <select id="split"><option value="">Une seule longue page</option><option value="auto">Pages des PDF intégrés</option><option value="iso-portrait">A4 portrait</option><option value="iso-landscape">A4 paysage</option></select></label>
+    <label><input type="checkbox" id="white" checked> Fond blanc</label>
+    <label>Stylos × <input id="pen" type="number" value="1" min="0.01" max="10" step="0.1" style="width:80px"> Marqueur × <input id="marker" type="number" value="1" min="0.01" max="10" step="0.1" style="width:80px"></label>
+    <div><button class="primary" id="go" disabled>Convertir</button></div>
+  </div>
+</section>
+<section>
+  <h2>SORTIE</h2>
+  <div id="out" class="weak">Le PDF et le rapport de conversion apparaîtront ici.</div>
+</section>
+</div>
+<script type="module">
+import { upload } from "https://esm.sh/@vercel/blob@2.9.0/client";
+const $ = (id) => document.getElementById(id);
+const items = []; let sel = -1, busy = false;
+const hsize = (n) => n >= 1048576 ? (n/1048576).toFixed(1)+" Mo" : Math.max(1,Math.round(n/1024))+" Ko";
+const esc = (s) => s.replace(/[&<>]/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;"}[c]));
+let showDetails = false;
+
+async function api(path, body){
+  const r = await fetch(path,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(body)});
+  const j = await r.json().catch(()=>({error:"Réponse invalide ("+r.status+")"}));
+  if(!r.ok||j.error) throw new Error(j.error||("Erreur "+r.status));
+  return j;
+}
+
+async function addFile(f){
+  if(!/\.sdocx$/i.test(f.name)) return;
+  const it = {file:f, status:"upload", pct:0, layers:[], res:null};
+  items.push(it); if(sel<0) sel=0; render();
+  try{
+    const blob = await upload("in/"+f.name.replace(/[^\w.\- ]+/g,"_"), f, {access:"public", handleUploadUrl:"/api/upload", contentType:"application/octet-stream",
+      onUploadProgress:({percentage})=>{it.pct=percentage;render();}});
+    it.url = blob.url; it.status = "layers"; render();
+    const {layers} = await api("/api/convert",{action:"layers", url:it.url});
+    it.layers = layers.map(l=>({...l, keep:l.visible})); it.status = "ready";
+  }catch(e){ it.status="failed"; it.res={ok:false,log:[{level:"error",text:e.message}]}; }
+  render();
+}
+
+async function convertAll(){
+  busy = true; render();
+  for(const it of items){
+    if(!it.url || it.status==="failed" && !it.url) continue;
+    it.status="running"; render();
+    try{
+      const t0 = performance.now();
+      it.res = await api("/api/convert",{action:"convert", url:it.url, name:it.file.name, split:$("split").value, white:$("white").checked,
+        pen:$("pen").value, marker:$("marker").value, hide:it.layers.filter(l=>!l.keep).map(l=>l.index)});
+      it.secs = (performance.now()-t0)/1000;
+      it.status = it.res.ok ? "done" : "failed";
+      if(it.res.ok) it.url = null; // le fichier d'entrée est supprimé côté serveur
+    }catch(e){ it.status="failed"; it.res={ok:false,log:[{level:"error",text:e.message}]}; }
+    render();
+  }
+  busy=false; render();
+}
+
+function icon(it){
+  const w = it.res?.log?.some(l=>l.level==="warn");
+  return {upload:"⏳",layers:"⏳",ready:"•",running:"⏳",done:w?'<span class="warn">⚠</span>':'<span class="ok">✔</span>',failed:'<span class="err">✖</span>'}[it.status];
+}
+
+function render(){
+  $("list").innerHTML = items.map((it,i)=>`<div class="item ${i===sel?"sel":""}" data-i="${i}"><span>${icon(it)}</span><div class="n">${esc(it.file.name)}<small>${hsize(it.file.size)}${it.status==="upload"?" · envoi "+Math.round(it.pct)+" %":""}${it.status==="running"?" · conversion…":""}</small></div></div>`).join("");
+  document.querySelectorAll(".item").forEach(el=>el.onclick=()=>{sel=+el.dataset.i;render();});
+  const it = items[sel];
+  $("layersBox").hidden = !(it && it.layers.length);
+  $("layers").innerHTML = it ? it.layers.map((l,i)=>`<label class="layer"><input type="checkbox" data-l="${i}" ${l.keep?"checked":""} ${busy?"disabled":""}> ${esc(l.name)} <span class="weak">(${l.objects} objets)</span></label>`).join("") : "";
+  document.querySelectorAll("[data-l]").forEach(el=>el.onchange=()=>{it.layers[+el.dataset.l].keep=el.checked;});
+  $("go").disabled = busy || !items.some(i=>i.url);
+  $("go").textContent = busy ? "Conversion…" : "Convertir";
+  renderOut(it);
+}
+
+function renderOut(it){
+  const o = $("out");
+  if(!it){ o.className="weak"; o.textContent="Le PDF et le rapport de conversion apparaîtront ici."; return; }
+  o.className="";
+  const log = it.res?.log||[], warns = log.filter(l=>l.level==="warn").length, errs = log.filter(l=>l.level==="error").length;
+  const [txt,cls] = {upload:["Envoi du fichier…","weak"],layers:["Analyse des calques…","weak"],ready:["Prêt à convertir","weak"],running:["Conversion en cours…","weak"],
+    done:[warns?`Terminé avec ${warns} avertissement(s)`:"Terminé sans problème",warns?"warn":"ok"],failed:["Échec de la conversion","err"]}[it.status];
+  let h = `<div class="card"><b class="${cls}">${txt}</b>`;
+  if(it.res?.info) h += `<div class="weak">${esc(it.res.info)}</div>`;
+  if(it.status==="done"){
+    h += `<div class="weak">${hsize(it.res.size)} · ${it.secs.toFixed(1)} s</div><p><a class="btn" id="dl" href="${it.res.pdfUrl}" download="${esc(it.file.name.replace(/\.[^.]+$/,""))}.pdf">Télécharger le PDF</a>
+      <a class="btn" style="background:transparent;color:var(--acc);border:1px solid var(--acc)" href="${it.res.pdfUrl}" target="_blank" rel="noopener">Ouvrir</a></p>
+      <small class="weak">Le PDF est supprimé du serveur après téléchargement (ou au bout d'une heure).</small>`;
+  }
+  h += `</div>`;
+  if(log.length){
+    const groups=[]; for(const l of log){ if(l.detail && !showDetails) continue; const g=groups.find(g=>g.level===l.level&&g.text===l.text); g?g.n++:groups.push({...l,n:1}); }
+    h += `<div style="margin-bottom:8px"><b>Rapport</b> ${warns?`<span class="warn">⚠ ${warns}</span> `:""}${errs?`<span class="err">✖ ${errs}</span> `:""}
+      <label><input type="checkbox" id="det" ${showDetails?"checked":""}> Détails techniques</label></div>`;
+    h += groups.map(g=>`<div class="line ${g.level==="info"?"weak":g.level}"><span>${{error:"✖",warn:"⚠",info:"ℹ"}[g.level]}</span><span>${esc(g.text)}${g.n>1?` (×${g.n})`:""}</span></div>`).join("");
+  } else if(it.status==="done") h += `<div class="weak">Rien à signaler.</div>`;
+  o.innerHTML = h;
+  const det=$("det"); if(det) det.onchange=()=>{showDetails=det.checked;render();};
+  const dl=$("dl"); if(dl) dl.onclick=()=>{ const u=it.res.pdfUrl; setTimeout(()=>api("/api/convert",{action:"cleanup",urls:[u]}).catch(()=>{}),15000); };
+}
+
+$("drop").onclick=()=>$("file").click();
+$("drop").ondragover=(e)=>{e.preventDefault();$("drop").classList.add("over");};
+$("drop").ondragleave=()=>$("drop").classList.remove("over");
+$("drop").ondrop=(e)=>{e.preventDefault();$("drop").classList.remove("over");[...e.dataTransfer.files].forEach(addFile);};
+$("file").onchange=()=>{[...$("file").files].forEach(addFile);$("file").value="";};
+$("go").onclick=convertAll;
+render();
+</script></body></html>
