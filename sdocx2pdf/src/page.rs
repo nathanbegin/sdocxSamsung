@@ -441,6 +441,14 @@ fn compute_page_breaks(
     )
 }
 
+/// Layers (0-based position within each page) that the user chose to leave out.
+pub static HIDDEN_LAYERS: std::sync::OnceLock<std::collections::HashSet<usize>> =
+    std::sync::OnceLock::new();
+
+fn layer_shown(index: usize) -> bool {
+    HIDDEN_LAYERS.get().is_none_or(|h| !h.contains(&index))
+}
+
 pub struct PageCapture<'p> {
     /// The rectangle that was used to capture the parent page's content.
     capture_box: sdocx::Box2d<f64>,
@@ -532,14 +540,17 @@ impl<'p> PageContent<'p> {
 
                 impl<'p, I: Iterator<Item = &'p DocObject>> ExactSizeIterator for It<'p, I> {}
 
-                let objects = page
+                let objects: Vec<&'p DocObject> = page
                     .layers()
                     .iter()
-                    .flat_map(|layer| layer.objects().iter());
+                    .enumerate()
+                    .filter(|(i, _)| layer_shown(*i))
+                    .flat_map(|(_, layer)| layer.objects().iter())
+                    .collect();
 
-                let n = page.layers().iter().map(|l| l.objects().len()).sum();
+                let n = objects.len();
 
-                It(objects, n)
+                It(objects.into_iter(), n)
             }),
         }
     }
@@ -646,7 +657,9 @@ pub fn split_document_into_pages<'d>(
         .chain(
             page.layers()
                 .iter()
-                .flat_map(|layer| layer.objects())
+                .enumerate()
+                .filter(|(i, _)| layer_shown(*i))
+                .flat_map(|(_, layer)| layer.objects())
                 .map(|object| object.bounding_box().max.y),
         )
         .chain(
@@ -694,7 +707,9 @@ pub fn split_document_into_pages<'d>(
                     objects: page
                         .layers()
                         .iter()
-                        .flat_map(|layer| layer.objects())
+                        .enumerate()
+                        .filter(|(i, _)| layer_shown(*i))
+                        .flat_map(|(_, layer)| layer.objects())
                         .filter(|object| capture_box.intersects(&object.bounding_box()))
                         .collect(),
                     // There's only one input page, so all the inline objects in the document must
@@ -819,6 +834,23 @@ impl<'s> PageConversionCtx<'s> {
         }));
 
         self.surface.draw_path(&self.boundary_path());
+    }
+
+    /// Fills a rectangle (in the current transform's coordinates) with opaque white.
+    pub fn fill_white_rect(&mut self, width: f32, height: f32) {
+        let Some(rect) = krilla::geom::Rect::from_xywh(0.0, 0.0, width, height) else {
+            return;
+        };
+        let mut pb = krilla::geom::PathBuilder::new();
+        pb.push_rect(rect);
+        if let Some(path) = pb.finish() {
+            self.surface.set_stroke(None);
+            self.surface.set_fill(Some(Fill {
+                paint: rgb::Color::new(255, 255, 255).into(),
+                ..Fill::default()
+            }));
+            self.surface.draw_path(&path);
+        }
     }
 
     fn boundary_path(&self) -> krilla::geom::Path {

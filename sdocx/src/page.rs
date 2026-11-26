@@ -85,6 +85,18 @@ pub struct Layer {
 }
 
 impl Layer {
+    pub fn name(&self) -> Option<&str> {
+        self.name.as_deref()
+    }
+
+    pub fn is_visible(&self) -> bool {
+        self.visible
+    }
+
+    pub fn id(&self) -> u32 {
+        self.layer_id
+    }
+
     pub fn objects(&self) -> &[DocObject] {
         &self.objects
     }

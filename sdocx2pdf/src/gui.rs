@@ -34,7 +34,16 @@ enum Status {
     Failed,
 }
 
+#[derive(Clone)]
+struct LayerInfo {
+    index: usize, // 1-based
+    name: String,
+    objects: usize,
+    keep: bool,
+}
+
 struct Job {
+    layers: Vec<LayerInfo>,
     input: PathBuf,
     output: PathBuf,
     in_size: u64,
@@ -56,6 +65,8 @@ struct Options {
     split: Split,
     pen: f32,
     marker: f32,
+    white_background: bool,
+    hide_layers: Vec<usize>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -81,6 +92,7 @@ enum Msg {
     Started(usize),
     Finished(usize, Status, Vec<LogLine>, Option<String>, f32),
     AllDone,
+    Layers(PathBuf, Vec<LayerInfo>),
 }
 
 struct App {
@@ -149,7 +161,7 @@ impl App {
         Self {
             jobs: vec![],
             selected: None,
-            opts: Options { split: Split::Single, pen: 1.0, marker: 1.0 },
+            opts: Options { split: Split::Single, pen: 1.0, marker: 1.0, white_background: true, hide_layers: vec![] },
             out_dir: None,
             show_details: false,
             busy: false,
@@ -173,7 +185,15 @@ impl App {
             }
             let in_size = dir_or_file_size(&p);
             let output = self.output_for(&p);
+            {
+                let (tx, ctx_p) = (self.tx.clone(), p.clone());
+                thread::spawn(move || {
+                    let layers = list_layers(&ctx_p);
+                    let _ = tx.send(Msg::Layers(ctx_p, layers));
+                });
+            }
             self.jobs.push(Job {
+                layers: vec![],
                 input: p,
                 output,
                 in_size,
@@ -205,18 +225,23 @@ impl App {
         }
         self.busy = true;
 
-        let todo: Vec<(usize, PathBuf, PathBuf)> = self
+        let todo: Vec<(usize, PathBuf, PathBuf, Vec<usize>)> = self
             .jobs
             .iter()
             .enumerate()
-            .map(|(i, j)| (i, j.input.clone(), j.output.clone()))
+            .map(|(i, j)| {
+                let hide = j.layers.iter().filter(|l| !l.keep).map(|l| l.index).collect();
+                (i, j.input.clone(), j.output.clone(), hide)
+            })
             .collect();
         let opts = self.opts.clone();
         let tx = self.tx.clone();
         let ctx = ctx.clone();
 
         thread::spawn(move || {
-            for (i, input, output) in todo {
+            for (i, input, output, hide) in todo {
+                let mut opts = opts.clone();
+                opts.hide_layers = hide;
                 let _ = tx.send(Msg::Started(i));
                 ctx.request_repaint();
                 let t0 = Instant::now();
@@ -242,6 +267,11 @@ impl App {
                     j.out_size = std::fs::metadata(&j.output).ok().map(|m| m.len());
                 }
                 Msg::AllDone => self.busy = false,
+                Msg::Layers(path, layers) => {
+                    if let Some(j) = self.jobs.iter_mut().find(|j| j.input == path) {
+                        j.layers = layers;
+                    }
+                }
             }
         }
     }
@@ -284,6 +314,34 @@ fn parse_line(line: &str) -> Option<(Level, Option<&'static str>, String)> {
     Some((level, tag, msg.to_string()))
 }
 
+/// Asks the engine (this same executable) for the document's layers.
+fn list_layers(input: &Path) -> Vec<LayerInfo> {
+    let Ok(exe) = std::env::current_exe() else { return vec![] };
+    let mut cmd = Command::new(exe);
+    cmd.arg("--list-layers").arg(input).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let Ok(out) = cmd.output() else { return vec![] };
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| {
+            let mut f = l.splitn(5, '\t');
+            if f.next()? != "LAYER" {
+                return None;
+            }
+            let index: usize = f.next()?.parse().ok()?;
+            let visible = f.next()? == "1";
+            let objects: usize = f.next()?.parse().ok()?;
+            let name = f.next().unwrap_or("").trim();
+            let name = if name.is_empty() { format!("Calque {index}") } else { name.to_string() };
+            Some(LayerInfo { index, name, objects, keep: visible })
+        })
+        .collect()
+}
+
 fn convert_one(input: &Path, output: &Path, o: &Options) -> (Status, Vec<LogLine>, Option<String>) {
     let exe = match std::env::current_exe() {
         Ok(e) => e,
@@ -304,6 +362,13 @@ fn convert_one(input: &Path, output: &Path, o: &Options) -> (Status, Vec<LogLine
         Split::Landscape => {
             cmd.args(["--basic-split", "iso-landscape"]);
         }
+    }
+    if o.white_background {
+        cmd.arg("--white-background");
+    }
+    if !o.hide_layers.is_empty() {
+        let csv: Vec<String> = o.hide_layers.iter().map(|n| n.to_string()).collect();
+        cmd.arg("--hide-layers").arg(csv.join(","));
     }
     cmd.args(["--pen-width-multiplier", &o.pen.to_string()])
         .args(["--marker-width-multiplier", &o.marker.to_string()])
@@ -423,6 +488,7 @@ impl eframe::App for App {
                             ui.selectable_value(&mut self.opts.split, s, s.label());
                         }
                     });
+                ui.checkbox(&mut self.opts.white_background, "Fond blanc");
                 ui.label("Stylos ×");
                 ui.add(egui::DragValue::new(&mut self.opts.pen).range(0.01..=10.0).speed(0.05));
                 ui.label("Marqueur ×");
@@ -538,6 +604,20 @@ impl App {
                 ui.add_space(4.0);
             }
         });
+
+        if let Some(sel) = self.selected
+            && let Some(j) = self.jobs.get_mut(sel)
+            && !j.layers.is_empty()
+        {
+            ui.separator();
+            ui.label(RichText::new("CALQUES").small().strong().weak());
+            for l in &mut j.layers {
+                ui.add_enabled(
+                    !self.busy,
+                    egui::Checkbox::new(&mut l.keep, format!("{}  ({} objets)", l.name, l.objects)),
+                );
+            }
+        }
 
         if let Some(i) = remove {
             self.jobs.remove(i);

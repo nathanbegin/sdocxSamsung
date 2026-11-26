@@ -76,8 +76,22 @@ struct Args {
 
     /// The path to which the produced PDF will be written. If it already exists, the file will be
     /// overwritten.
-    #[arg(help = "Path to write the PDF to", long_help)]
-    out: PathBuf,
+    #[arg(help = "Path to write the PDF to", long_help, required_unless_present = "list_layers")]
+    out: Option<PathBuf>,
+
+    /// Prints the layers of the document (one per line, tab-separated: index, visible, objects,
+    /// name) and exits without converting.
+    #[arg(long, help = "List the document's layers and exit")]
+    list_layers: bool,
+
+    /// Comma-separated 1-based layer numbers to leave out of the PDF (e.g. `2,3`).
+    #[arg(long, value_delimiter = ',', help = "Layer numbers (1-based) to omit from the output")]
+    hide_layers: Vec<usize>,
+
+    /// Paint the page background white instead of using the note's page colour. Embedded PDF
+    /// pages are always backed with white, like in the Samsung Notes apps.
+    #[arg(long, help = "Force a white page background")]
+    white_background: bool,
 
     /// Inserts page breaks into pageless documents between pages of any embedded PDFs. Disabled by
     /// default.
@@ -207,7 +221,9 @@ fn create_document_pdf(
 
         let mut page_ctx = PageConversionCtx::new(&page, pdf_page.surface());
 
-        if let Some([b, g, r, a]) = page.background_colour() {
+        if args.white_background {
+            page_ctx.fill_background(255, 255, 255, 255);
+        } else if let Some([b, g, r, a]) = page.background_colour() {
             page_ctx.fill_background(r, g, b, a);
         }
 
@@ -238,6 +254,9 @@ fn create_document_pdf(
                 dest_rect.min.x as f32,
                 dest_rect.min.y as f32,
             ));
+
+            // PDF pages are transparent by themselves; the apps show them on white paper.
+            page_ctx.fill_white_rect(dest_width as f32, dest_height as f32);
 
             page_ctx.surface.draw_pdf_page(
                 embedded_documents
@@ -316,7 +335,8 @@ fn main_convert(
         // build it from year, month, day, hour, etc. - no fun
     );
 
-    let out_path_str = args.out.to_string_lossy();
+    let out = args.out.clone().expect("output path is required when converting");
+    let out_path_str = out.to_string_lossy();
 
     let write_spinner = ProgressBar::no_length()
         .with_style(
@@ -330,10 +350,10 @@ fn main_convert(
 
     let pdf_bytes = pdf.finish().context("Failed to finalise PDF document")?;
 
-    std::fs::write(&args.out, &pdf_bytes)
+    std::fs::write(&out, &pdf_bytes)
         .with_context(|| format!("Failed to write output file '{out_path_str}'"))?;
 
-    let metadata_r = std::fs::metadata(&args.out);
+    let metadata_r = std::fs::metadata(&out);
     write_spinner.finish_and_clear();
 
     if let Ok(metadata) = metadata_r {
@@ -471,6 +491,29 @@ fn main() -> ExitCode {
             }
         },
     };
+
+    if args.list_layers {
+        // name may contain anything but tabs/newlines after sanitising
+        let mut rows: Vec<(bool, usize, String)> = vec![];
+        for page in document.pages() {
+            for (i, layer) in page.layers().iter().enumerate() {
+                if rows.len() <= i {
+                    let name = layer
+                        .name()
+                        .map(|n| n.replace(['\t', '\n', '\r'], " "))
+                        .unwrap_or_default();
+                    rows.push((layer.is_visible(), 0, name));
+                }
+                rows[i].1 += layer.objects().len();
+            }
+        }
+        for (i, (visible, n, name)) in rows.iter().enumerate() {
+            println!("LAYER\t{}\t{}\t{}\t{}", i + 1, *visible as u8, n, name);
+        }
+        return ExitCode::SUCCESS;
+    }
+
+    let _ = page::HIDDEN_LAYERS.set(args.hide_layers.iter().filter_map(|n| n.checked_sub(1)).collect());
 
     if let Err(err) = main_convert(document, media_storage, &multi, args) {
         eprintln!("Encountered an error when converting the document:");
