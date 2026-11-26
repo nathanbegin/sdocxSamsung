@@ -45,7 +45,7 @@ button:disabled{opacity:.5}a.btn{display:inline-block;background:var(--acc);colo
 </section>
 </div>
 <script type="module">
-import { upload } from "https://esm.sh/@vercel/blob@2.9.0/client";
+import { uploadPresigned } from "https://esm.sh/@vercel/blob@2.9.0/client";
 const $ = (id) => document.getElementById(id);
 const items = []; let sel = -1, busy = false;
 const hsize = (n) => n >= 1048576 ? (n/1048576).toFixed(1)+" Mo" : Math.max(1,Math.round(n/1024))+" Ko";
@@ -64,7 +64,7 @@ async function addFile(f){
   const it = {file:f, status:"upload", pct:0, layers:[], res:null};
   items.push(it); if(sel<0) sel=0; render();
   try{
-    const blob = await upload("in/"+f.name.replace(/[^\w.\- ]+/g,"_"), f, {access:"public", handleUploadUrl:"/api/upload", contentType:"application/octet-stream",
+    const blob = await uploadPresigned("in/"+f.name.replace(/[^\w.\- ]+/g,"_"), f, {access:"public", handleUploadUrl:"/api/upload", contentType:"application/octet-stream", multipart:f.size>64e6,
       onUploadProgress:({percentage})=>{it.pct=percentage;render();}});
     it.url = blob.url; it.status = "layers"; render();
     const {layers} = await api("/api/convert",{action:"layers", url:it.url});
