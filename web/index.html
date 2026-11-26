@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Samsung Notes → PDF vectoriel</title>
+<style>
+:root{--bg:#f6f7f9;--fg:#1c1e21;--card:#fff;--line:#c9ced6;--acc:#1d5fd6}
+@media(prefers-color-scheme:dark){:root{--bg:#15171a;--fg:#e8eaed;--card:#1e2125;--line:#444a53;--acc:#6ea0ff}}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px system-ui,sans-serif;display:grid;place-items:center;min-height:100vh}
+main{width:min(560px,100% - 32px);padding:24px 0}
+h1{font-size:1.4rem;margin:0 0 16px}
+#drop{background:var(--card);border:2px dashed var(--line);border-radius:12px;padding:40px 16px;text-align:center;cursor:pointer}
+#drop.over{border-color:var(--acc)}
+details{margin:16px 0}summary{cursor:pointer}
+label{display:block;margin:10px 0 2px;font-size:.9rem}
+select,input{width:100%;box-sizing:border-box;padding:6px;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--fg)}
+#status{margin-top:16px;min-height:1.4em}.err{color:#d33}
+a.dl{display:inline-block;margin-top:8px;padding:8px 14px;background:var(--acc);color:#fff;border-radius:8px;text-decoration:none}
+</style></head><body><main>
+<h1>Samsung Notes → PDF vectoriel</h1>
+<div id="drop" tabindex="0">Dépose un fichier <b>.sdocx</b> ici<br>ou clique pour le choisir
+<input id="file" type="file" accept=".sdocx" hidden></div>
+<details><summary>Options</summary>
+<label>Découpage des notes sans pages
+<select id="split"><option value="">Une longue page</option><option value="auto">Suivre les pages des PDF intégrés</option>
+<option value="iso-portrait">Pages A4 portrait</option><option value="iso-landscape">Pages A4 paysage</option></select></label>
+<label>Épaisseur des stylos (×)<input id="pen" type="number" value="1" min="0.01" max="10" step="0.1"></label>
+<label>Épaisseur marqueur/surligneur (×)<input id="marker" type="number" value="1" min="0.01" max="10" step="0.1"></label>
+</details>
+<div id="status" aria-live="polite"></div>
+<script>
+const $=id=>document.getElementById(id),drop=$("drop"),file=$("file"),st=$("status");
+drop.onclick=()=>file.click();
+drop.onkeydown=e=>{if(e.key==="Enter")file.click()};
+drop.ondragover=e=>{e.preventDefault();drop.classList.add("over")};
+drop.ondragleave=()=>drop.classList.remove("over");
+drop.ondrop=e=>{e.preventDefault();drop.classList.remove("over");go(e.dataTransfer.files[0])};
+file.onchange=()=>go(file.files[0]);
+async function go(f){
+  if(!f)return; st.className="";st.textContent="Conversion en cours…";
+  const q=new URLSearchParams({name:f.name,split:$("split").value,pen:$("pen").value,marker:$("marker").value});
+  try{
+    const r=await fetch("/convert?"+q,{method:"POST",body:f});
+    if(!r.ok)throw new Error(await r.text());
+    const url=URL.createObjectURL(await r.blob()),n=f.name.replace(/\.[^.]+$/,"")+".pdf";
+    st.innerHTML=`Terminé. <br><a class="dl" href="${url}" download="${n}">Télécharger ${n}</a>`;
+    st.querySelector("a").click();
+  }catch(e){st.className="err";st.textContent=e.message}
+  file.value="";
+}
+</script></main></body></html>
